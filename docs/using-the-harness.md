@@ -20,39 +20,56 @@ It is **not** a real OpenAI account key. ARTEX uses its OpenAI-compatible client
 
 ---
 
-## 2. Mandatory ARTEX UI Settings for Local Qwen4
+## 2. Mandatory ARTEX UI Settings & Verified Hybrid Setup
 
-Per ARTEX's `docs/local-models.md`, without these 4 settings, local models report findings without verified proof and tasks silently time out:
+Per ARTEX's `docs/local-models.md`, without these settings, local models report findings without verified proof and tasks silently time out:
 
 1. **System -> Settings -> Traffic capture:** **ON** (records HTTP exchanges through the MITM proxy so findings can be proved).
 2. **System -> Settings -> Agent Auto Traffic Binding:** **ON** (exposes traffic-binding fields to the worker agent).
-3. **System -> Settings -> Concurrent workers:** **`1` or `2`** (ARTEX opens roughly `workers + 3` parallel model calls for workers + planners + chat).
-4. **System -> LLM -> Qwen4 profile -> Context window:** **`26`** (when running `4 x 32K` slots on a 24 GB GPU). Leaving it at `0` makes ARTEX assume a 200K window and overflow the GPU slot before compacting.
+3. **System -> Settings -> Concurrent workers:** **`2`** (important: `workers` is **per task**, not global, and applies to tasks started after the change or after `docker compose restart artex`). Keep **1 active task** at a time (or set **Task concurrency limit = `1`**) so `1 task x 2 workers` matches your `2` Vast.ai slots.
+4. **System -> LLM -> Qwen 4 profile -> Context window:** **`56`** for the default `2 x 64K` slots on a 24 GB GPU (or **`26`** if running `4 x 32K`). Setting `30` on a 32K slot causes HTTP 400 (`exceeds the available context size`) before compaction triggers; leaving it at `0` makes ARTEX assume 200K and overflow immediately.
 
-### Profile fields in **System -> LLM -> New model profile**
-- **Name:** `Qwen4 Abliterated`
+### Profile 1: Vast.ai Qwen 4 (`worker` + `retester`)
+- **Name:** `Qwen 4 Abliberated`
 - **Format:** `Custom OpenAI-compatible`
 - **Base URL:** `http://host.docker.internal:8000/v1`
 - **API Key:** value of `OPENAI_API_KEY` from `/opt/artex/.env` on Hetzner
 - **Model:** `qwen4-abliterated`
+- **Streaming:** **ON**
 - **Proxy / Session routing / Expired session / Prompt cache key:** empty / **Off**
-- **Context window:** `26` (for 32K slots) or `60` (for 64K slots on a 40 to 48 GB GPU)
-- Click **Test connection** -> **+ Create** -> **Set as active** (new profiles are not activated automatically).
+- **Context window:** `56` (for `2 x 64K` slots) or `26` (for `4 x 32K` slots)
+- Click **Test connection** -> **+ Create** -> **Set as active**.
+
+### Profile 2: OpenRouter DeepSeek V4.1 (`goals`, `planner`, `mainagent`, `reporter`, `auto`)
+- **Name:** `Openrouter Deepseek`
+- **Format:** `Custom OpenAI-compatible`
+- **Base URL:** `https://openrouter.ai/api/v1`
+- **API Key:** your capped OpenRouter key
+- **Model:** `deepseek/deepseek-v4.1-flash`
+- **Context window:** `200`
+- **Streaming:** **ON** (avoid turning streaming off: non-streaming waits for the full reply before returning a byte and risks timeouts)
+- **Reasoning effort:** **`low`** (leave **Thinking** blank; without `low`, DeepSeek V4.1 writes ~12,000+ uncapped thinking tokens per planner turn, taking ~57s instead of ~5 to 10s)
+
+### Agent Role Split (`System -> Agents` or `bash scripts/set-hybrid-agents.sh`)
+- **`goals`, `planner`, `mainagent`, `reporter`, `auto`** -> `Openrouter Deepseek`
+- **`worker`, `retester`** -> `Qwen 4 Abliberated`
 
 ---
 
-## 3. Starting & Steering an Assessment
+## 3. Starting, Steering & Benchmarks
 
 1. **Define authorized scope (top left -> `All companies`):** Create a company and enter only the exact authorized domain/URLs. ARTEX refuses to explore outside scope.
 2. **Create a task (`Task Execution` -> New Task):**
-   - Link the company and select `Qwen4 Abliterated`.
+   - Link the company and select `Qwen 4 Abliberated` (or leave default).
    - Keep **Target gate ON** and **Turbo mode OFF** initially so sensitive calls wait for your approval.
    - Keep `ARTEX_NOISE_PROFILE=balanced` (or `quiet`) in `.env` so Hetzner does not flag aggressive scanning.
-3. **Do not overload a single 24 GB GPU with 4+ parallel tasks:**
-   - Verified benchmark on `1x RTX 3090` (`UD-IQ4_XS`, 4 slots x 32K): **93% GPU utilization**, **40 to 54 tokens/sec per slot**, **3,100 tokens/sec prompt eval**.
-   - **Why token usage looks "low" in the UI:** Qwen4 is a reasoning model and writes **4,000 to 6,500 thinking tokens per turn** (~1.5 to 2 minutes per turn). ARTEX only ticks up step/token counters once a turn finishes, even while the GPU is pegged at 93%.
-   - **Why `model_error` happens:** Not an external rate limit! Either 4+ tasks saturate the 4 GPU slots (causing timeouts), or a large recon output (huge `ffuf` / JS bundle) crosses the 32K slot limit.
-   - **Fix:** Keep **2 to 3 active lanes max**, keep `Context window` at `26`, and tell ARTEX's chat agent to keep tool outputs concise (never dump raw unparsed JS bundles into context).
+3. **Verified Speedups on `1x RTX 3090` (24 GB, `UD-IQ4_XS`):**
+   - **Before (all roles on GPU, `4 x 32K`, uncapped thinking):** 40 to 54 tok/s, 4,000 to 6,500 thinking tokens/turn (~90 to 120s per turn), 32K HTTP 400 crashes when `context_window_k = 30`.
+   - **After (hybrid DeepSeek V4.1 + Qwen 4 at `2 x 64K`, `--no-reasoning-preserve`, `--reasoning-budget 1536`, `context_window_k = 56`):** **107.25 tok/s** generation, **2,817 to 2,978 tok/s** prompt eval, **6 to 8 seconds per worker turn** (67 worker calls in ~9 min), ~80% KV cache reuse, 21.3 / 24 GB VRAM, 100% GPU util, zero 400 errors.
+4. **Important ARTEX operational gotchas (verified in `BaaRai/ARTEX` Go code):**
+   - **`agents.llm_profile_id` is read live from Postgres** (`server/server.go` `effectiveProfileForAgent`), so changing an agent's profile takes effect on the next turn with no restart.
+   - **`llm_profiles` settings (`context_window_k`, `reasoning_effort`, `streaming`) are cached in RAM** (`server/server.go` `providerForProfile`). Clicking **Save** in the UI invalidates the cache immediately; direct SQL updates require `docker compose restart artex`.
+   - **Recovering from `needs_attention`:** Once `planner` enters `needs_attention` (e.g. after repeated HTTP 400s), it stops retrying on its own. Clicking **Pause -> Resume** (or **Resume planning**) calls `Engine.ResumePlanning(t)`, clears `needs_attention`, and immediately kicks off a fresh planning round.
 
 ---
 
@@ -63,12 +80,20 @@ Per ARTEX's `docs/local-models.md`, without these 4 settings, local models repor
   bash scripts/connect-ui.sh <HETZNER_IP>
   # then open http://localhost:8787
   ```
+- **Check agents, LLM profiles, tasks, recent activity, and Vast.ai GPU timings (on Hetzner):**
+  ```bash
+  bash scripts/check-agents.sh
+  ```
+- **Apply the verified hybrid DeepSeek + Qwen 4 split (on Hetzner, when no workers are active):**
+  ```bash
+  bash scripts/set-hybrid-agents.sh
+  ```
 - **Check ARTEX & tunnel health (on Hetzner):**
   ```bash
   tmux ls && cd /opt/artex && docker compose ps
   curl -sS http://127.0.0.1:8787/api/health
   ```
-- **Check Vast.ai GPU utilization, VRAM, and real errors (on Hetzner):**
+- **Check Vast.ai GPU utilization, VRAM, and real errors only (on Hetzner):**
   ```bash
   bash scripts/check-gpu.sh <VAST_HOST> <VAST_PORT>
   ```

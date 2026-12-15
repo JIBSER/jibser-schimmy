@@ -33,8 +33,8 @@ Standard Vast.ai instances are **containers** (cannot run Docker inside Docker).
 ### Recommended GPU Tiers
 | Tier | GPU | Typical EU Price | Quant & Slots | Notes |
 | --- | --- | --- | --- | --- |
-| **Budget (verified)** | `1x RTX 3090` (24 GB) or `1x RTX 4090` (24 GB) | ~\$0.25 to \$0.35/hr | `UD-IQ4_XS`, 4 slots x 32K | Verified at 21.4/24 GB VRAM, 93% util, 40 to 54 tok/s. Set ARTEX context window to `26`. |
-| **Balanced upgrade** | `1x A100 PCIe` (40 GB) or `1x L40S / A6000` (48 GB) | ~\$0.50 to \$0.75/hr | `UD-Q4_K_XL`, 4 slots x 64K | Higher quant + 2x context per slot. Set ARTEX context window to `60`. |
+| **Budget (verified)** | `1x RTX 3090` (24 GB) or `1x RTX 4090` (24 GB) | ~\$0.25 to \$0.35/hr | `UD-IQ4_XS`, **2 slots x 64K** (`--no-reasoning-preserve`, `--reasoning-budget 1536`) | Verified at 21.3/24 GB VRAM, 100% util, **107 tok/s**, **6 to 8s/turn** when non-workers are on OpenRouter. Set ARTEX context window to `56` (use `26` if running `4 x 32K`). |
+| **Balanced upgrade** | `1x A100 PCIe` (40 GB) or `1x L40S / A6000` (48 GB) | ~\$0.50 to \$0.75/hr | `UD-Q4_K_XL`, 4 slots x 64K | Higher quant + 4 concurrent 64K slots. Set ARTEX context window to `56` to `60`. |
 | **Heavy / no compromises** | `1x A100` (80 GB) or `1x RTX PRO 6000` (96 GB) | ~\$1.00 to \$1.80/hr | `UD-Q4_K_XL` or `Q8_0`, 5 slots x 128K | Full 128K context with zero squeezing. |
 
 ### GPUs to Skip
@@ -50,8 +50,11 @@ Standard Vast.ai instances are **containers** (cannot run Docker inside Docker).
 3. Click the **`>_`** (SSH) icon and copy `<VAST_HOST>` and `<VAST_PORT>` from the **Direct ssh connect** line (`ssh -p PORT root@HOST`).
 4. On the **Hetzner server**, run:
    ```bash
-   # Default (24 GB GPU, UD-IQ4_XS, 4 slots x 32K):
+   # Default (24 GB GPU, UD-IQ4_XS, 2 slots x 64K + capped 1536 thinking tokens):
    bash scripts/start-vast-qwen4.sh <VAST_HOST> <VAST_PORT>
+
+   # Legacy 4 x 32K (only if all ARTEX roles share the GPU without OpenRouter):
+   bash scripts/start-vast-qwen4.sh <VAST_HOST> <VAST_PORT> UD-IQ4_XS 4 131072
 
    # Upgrade (40-48 GB GPU, UD-Q4_K_XL, 4 slots x 64K):
    bash scripts/start-vast-qwen4.sh <VAST_HOST> <VAST_PORT> UD-Q4_K_XL 4 262144

@@ -15,7 +15,7 @@ Reusable split-cloud harness (Hetzner + Vast.ai) for running [BaaRai/ARTEX](http
 ## Cost Cheat Sheet
 
 - **Hetzner CPX42** (8 vCPU, 16 GB RAM, 320 GB NVMe): ~EUR 0.095/hr (CX43 under Cost-Optimized is ~half that).
-- **Vast.ai 1x RTX 3090 (24 GB)** with `UD-IQ4_XS`: ~\$0.25 to \$0.30/hr (~40 to 54 tok/s across 4 slots x 32K).
+- **Vast.ai 1x RTX 3090 (24 GB)** with `UD-IQ4_XS` (hybrid `2 x 64K` + `--reasoning-budget 1536`): ~\$0.25 to \$0.30/hr (**107 tok/s** generation, **6 to 8s/turn**, 67 worker calls in ~9 min).
 - **Vast.ai 1x A100 (40 GB)** with `UD-Q4_K_XL`: ~\$0.55/hr (more VRAM headroom for 64K slots).
 - **Paused between sessions (Snapshot + Destroy):** Vast.ai \$0 + Hetzner snapshot ~EUR 0.0143/GB/mo (~EUR 0.20 to 0.40/mo).
 
@@ -42,8 +42,10 @@ On the Hetzner server:
 ```bash
 bash scripts/start-vast-qwen4.sh <VAST_HOST> <VAST_PORT>
 ```
-Check GPU speed/utilization anytime:
+Check GPU speed, agent bindings, and live task activity anytime:
 ```bash
+bash scripts/check-agents.sh
+# or GPU only:
 bash scripts/check-gpu.sh <VAST_HOST> <VAST_PORT>
 ```
 
@@ -51,18 +53,31 @@ bash scripts/check-gpu.sh <VAST_HOST> <VAST_PORT>
 ```bash
 bash scripts/connect-ui.sh <HETZNER_IP>
 ```
-Open `http://localhost:8787`, log in with the setup token printed in Step 2, then configure:
-1. **System -> LLM -> New model profile:**
+Open `http://localhost:8787`, log in with the setup token printed in Step 2, then configure the verified hybrid setup:
+1. **System -> LLM -> New model profile (Vast.ai Qwen 4):**
    - Format: `Custom OpenAI-compatible`
    - Base URL: `http://host.docker.internal:8000/v1`
    - API Key: value of `OPENAI_API_KEY` from `/opt/artex/.env` on Hetzner
    - Model: `qwen4-abliterated`
-   - Context window: **`26`** (for 32K slots on 24 GB GPU)
+   - Context window: **`56`** (for the default `2 x 64K` slots on 24 GB GPU; use `26` if running `4 x 32K`)
+   - Streaming: **ON**
    - Click **Test connection** -> **+ Create** -> **Set as active**.
-2. **System -> Settings:**
+2. **System -> LLM -> New model profile (OpenRouter DeepSeek V4.1, recommended for 12x+ speedup):**
+   - Name: `Openrouter Deepseek`
+   - Format: `Custom OpenAI-compatible`
+   - Base URL: `https://openrouter.ai/api/v1`
+   - API Key: your capped OpenRouter key
+   - Model: `deepseek/deepseek-v4.1-flash`
+   - Context window: **`200`**
+   - Streaming: **ON**
+   - Reasoning effort: **`low`** (caps 12K+ uncapped thinking bursts on planner turns)
+3. **System -> Agents** (or run `bash scripts/set-hybrid-agents.sh` on Hetzner):
+   - Pin **`goals`**, **`planner`**, **`mainagent`**, **`reporter`**, and **`auto`** to `Openrouter Deepseek`.
+   - Pin **`worker`** and **`retester`** to `Qwen 4 Abliberated`.
+4. **System -> Settings:**
    - **Traffic capture:** ON
    - **Agent Auto Traffic Binding:** ON
-   - **Concurrent workers:** `1` or `2` (keep total active lanes at 2 to 3 on a single RTX 3090).
+   - **Concurrent workers:** `2` (per task; keep **1 active task** at a time or set **Task concurrency limit = `1`** so 1 task x 2 workers matches the 2 Vast.ai GPU slots).
 
 ### 6. Clean Shutdown (stop all billing!)
 On Hetzner:
