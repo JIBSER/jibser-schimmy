@@ -1,6 +1,6 @@
-# ARTEX + Qwen4 Abliterated Harness (Hetzner + Vast.ai)
+# jibser-schimmy
 
-Reusable split-cloud setup for running [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) against a self-hosted **Qwen4-35B-A3B abliterated** GGUF model (`huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF`).
+Reusable split-cloud harness (Hetzner + Vast.ai) for running [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) against a self-hosted **Qwen4-35B-A3B abliterated** GGUF model (`huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF`).
 
 > Only run ARTEX against systems you own or have explicit written authorization to test.
 
