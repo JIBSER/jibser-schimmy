@@ -1,0 +1,79 @@
+# ARTEX + Qwen4 Abliterated Harness (Hetzner + Vast.ai)
+
+Reusable split-cloud setup for running [BaaRai/ARTEX](https://github.com/BaaRai/ARTEX) against a self-hosted **Qwen4-35B-A3B abliterated** GGUF model (`huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF`).
+
+> Only run ARTEX against systems you own or have explicit written authorization to test.
+
+## Architecture
+
+- **Hetzner Cloud VPS (EU, Ubuntu 24.04, CPX42 or CX43):** Runs ARTEX, PostgreSQL, `artex-runner`, and isolated worker sandboxes via Docker Compose. Firewall allows **only TCP 22 (SSH)** inbound.
+- **Vast.ai GPU container (on-demand, EU):** Runs `llama-server` (`llama.cpp` CUDA) privately on `127.0.0.1:8000` with `Qwen4-35B-A3B` abliterated (`-ot per_layer_token_embd=CPU` keeps the 11.5 GB N-gram table in CPU RAM so the 20.5 GB `UD-IQ4_XS` model fits on a 24 GB RTX 3090).
+- **Encrypted SSH tunnels:**
+  - Hetzner -> Vast.ai (`tmux` session `vast-tunnel`, bound only to Docker's internal bridge gateway so ARTEX reaches `http://host.docker.internal:8000/v1` while the public internet cannot).
+  - Your laptop -> Hetzner (`ssh -L 8787:127.0.0.1:8787`) to view `http://localhost:8787`.
+
+## Cost Cheat Sheet
+
+- **Hetzner CPX42** (8 vCPU, 16 GB RAM, 320 GB NVMe): ~EUR 0.095/hr (CX43 under Cost-Optimized is ~half that).
+- **Vast.ai 1x RTX 3090 (24 GB)** with `UD-IQ4_XS`: ~\$0.25 to \$0.30/hr (~40 to 54 tok/s across 4 slots x 32K).
+- **Vast.ai 1x A100 (40 GB)** with `UD-Q4_K_XL`: ~\$0.55/hr (more VRAM headroom for 64K slots).
+- **Paused between sessions (Snapshot + Destroy):** Vast.ai \$0 + Hetzner snapshot ~EUR 0.0143/GB/mo (~EUR 0.20 to 0.40/mo).
+
+## Quick Start
+
+### 1. Create Hetzner server
+- Ubuntu 24.04, **CPX42** (or **CX43**), EU (Helsinki / Falkenstein / Nuremberg), your laptop SSH key, Firewall allowing **TCP 22 only**.
+
+### 2. Provision ARTEX on Hetzner
+Copy `scripts/` to the Hetzner server (or clone this repo onto Hetzner) and run:
+```bash
+bash scripts/setup-hetzner.sh
+```
+Paste the printed `ssh-ed25519 ...` public key into **Vast.ai -> Account -> SSH Keys**.
+
+### 3. Rent a Vast.ai GPU container
+- **Template:** `PyTorch (Vast)` (`vastai/pytorch`, SSH mode)
+- **Filters:** Disk `>= 60 GB`, GPU Count `1`, GPU RAM `>= 24 GB`, CPU RAM `>= 32 GB` (64 GB preferred), CUDA `>= 12.4`, Reliability `>= 98%`, Download `>= 500 Mbps`, Region `Europe`, Sort `Price lowest first`.
+- Pick a verified **1x RTX 3090 / 4090** (or **1x A100 40GB**). Avoid `CMP 170HX` and `GB10`.
+- Click the **`>_`** (SSH) icon on the running instance to get `<VAST_HOST>` and `<VAST_PORT>`.
+
+### 4. Start Qwen4 + tunnel from Hetzner
+On the Hetzner server:
+```bash
+bash scripts/start-vast-qwen4.sh <VAST_HOST> <VAST_PORT>
+```
+Check GPU speed/utilization anytime:
+```bash
+bash scripts/check-gpu.sh <VAST_HOST> <VAST_PORT>
+```
+
+### 5. Open the ARTEX UI from your laptop
+```bash
+bash scripts/connect-ui.sh <HETZNER_IP>
+```
+Open `http://localhost:8787`, log in with the setup token printed in Step 2, then configure:
+1. **System -> LLM -> New model profile:**
+   - Format: `Custom OpenAI-compatible`
+   - Base URL: `http://host.docker.internal:8000/v1`
+   - API Key: value of `OPENAI_API_KEY` from `/opt/artex/.env` on Hetzner
+   - Model: `qwen4-abliterated`
+   - Context window: **`26`** (for 32K slots on 24 GB GPU)
+   - Click **Test connection** -> **+ Create** -> **Set as active**.
+2. **System -> Settings:**
+   - **Traffic capture:** ON
+   - **Agent Auto Traffic Binding:** ON
+   - **Concurrent workers:** `1` or `2` (keep total active lanes at 2 to 3 on a single RTX 3090).
+
+### 6. Clean Shutdown (stop all billing!)
+On Hetzner:
+```bash
+bash scripts/shutdown-hetzner.sh
+```
+Then in your browser:
+1. **Vast.ai -> Instances -> Destroy** (trash icon, NOT Stop).
+2. **Hetzner -> Snapshots -> Take Snapshot** (if you want to keep findings/setup), then **Delete** the server (powered-off Hetzner servers still bill!).
+3. Verify no orphaned **Primary IPv4** or **Volumes** remain in Hetzner.
+
+## Tweaking ARTEX
+
+See [docs/tweaking-artex.md](docs/tweaking-artex.md) for customizing skills (no rebuild) or running your own forked ARTEX repo.
