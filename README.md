@@ -74,6 +74,10 @@ Then in your browser:
 2. **Hetzner -> Snapshots -> Take Snapshot** (if you want to keep findings/setup), then **Delete** the server (powered-off Hetzner servers still bill!).
 3. Verify no orphaned **Primary IPv4** or **Volumes** remain in Hetzner.
 
-## Tweaking ARTEX
+## Documentation & Plans
 
-See [docs/tweaking-artex.md](docs/tweaking-artex.md) for customizing skills (no rebuild) or running your own forked ARTEX repo.
+- [docs/using-the-harness.md](docs/using-the-harness.md): daily workflow, security boundaries, the 4 mandatory local-model settings, GPU tuning, and steering ARTEX
+- [docs/vast-ai-guide.md](docs/vast-ai-guide.md): exact Vast.ai filters, GPU tiers, `llama-server` + N-gram offloading, CLI option, and destroy rules
+- [docs/hetzner-lifecycle.md](docs/hetzner-lifecycle.md): ephemeral Hetzner standard practice, billing gotchas, `hcloud` terminal automation plan, and findings collection plan
+- [docs/artex-fork-plan.md](docs/artex-fork-plan.md): plan for our `JIBSER/ARTEX` fork with multi-model alignment routing (Gemini Neon / Claude for summarizing & planning + Qwen4 abliterated for offensive probing)
+- [docs/tweaking-artex.md](docs/tweaking-artex.md): quick custom skills (no rebuild) and deploying your own ARTEX fork
