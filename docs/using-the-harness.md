@@ -63,13 +63,28 @@ Per ARTEX's `docs/local-models.md`, without these settings, local models report 
    - Link the company and select `Qwen 4 Abliberated` (or leave default).
    - Keep **Target gate ON** and **Turbo mode OFF** initially so sensitive calls wait for your approval.
    - Keep `ARTEX_NOISE_PROFILE=balanced` (or `quiet`) in `.env` so Hetzner does not flag aggressive scanning.
-3. **Verified Speedups on `1x RTX 3090` (24 GB, `UD-IQ4_XS`):**
+3. **Verified Speedups & Real-World Cost on `1x RTX 3090` (24 GB, `UD-IQ4_XS`, Dec 15-16 2026):**
    - **Before (all roles on GPU, `4 x 32K`, uncapped thinking):** 40 to 54 tok/s, 4,000 to 6,500 thinking tokens/turn (~90 to 120s per turn), 32K HTTP 400 crashes when `context_window_k = 30`.
-   - **After (hybrid DeepSeek V4.1 + Qwen 4 at `2 x 64K`, `--no-reasoning-preserve`, `--reasoning-budget 1536`, `context_window_k = 56`):** **107.25 tok/s** generation, **2,817 to 2,978 tok/s** prompt eval, **6 to 8 seconds per worker turn** (67 worker calls in ~9 min), ~80% KV cache reuse, 21.3 / 24 GB VRAM, 100% GPU util, zero 400 errors.
-4. **Important ARTEX operational gotchas (verified in `BaaRai/ARTEX` Go code):**
+   - **After (hybrid DeepSeek V4.1 + Qwen 4 at `2 x 64K`, `--no-reasoning-preserve`, `--reasoning-budget 1536`, `context_window_k = 56`):** **105 to 112.6 tok/s** generation, **2,817 to 3,069 tok/s** prompt eval, **5 to 8 seconds per worker turn** (67 worker calls in ~9 min; 997 LLM calls in 9.4 hours nonstop overnight at 74°C and 21.3 / 24 GB VRAM), ~60 to 80% KV cache reuse, zero 400 errors.
+   - **DeepSeek V4.1 `reasoning_effort = low`:** dropped planner turns from **57 seconds (12,614 uncapped thinking tokens)** down to **3 seconds** (with 71% prompt cache hit rate).
+   - **Measured 17.5-hour total cost (55.3M input / 2.0M output tokens, 16 reports):** ~€1.66 Hetzner CPX42 + ~\$4.15 to \$5.00 Vast.ai RTX 3090 (32.1M worker input tokens at \$0/token) + ~\$1.00 to \$2.50 OpenRouter = **~€6.50 to €8.50 all-in** (~€0.35 to €0.45/hr steady state).
+4. **Overnight Queue & Stopping-Criteria Lessons (Critical!):**
+   - **Enable the built-in task queue:** Some ARTEX builds do not show the task concurrency toggle in the UI, but `server/manager.go` reads two Postgres keys live (no restart needed):
+     ```bash
+     cd /opt/artex && docker compose exec -T postgres psql -U artex -d artex \
+       -c "INSERT INTO settings (key, value, updated_at) VALUES ('task_concurrency_enabled', 'true', now()), ('task_concurrency_limit', '1', now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();"
+     ```
+     Then click **Pause -> Resume** on queued tasks so they enter `queued` and run back-to-back automatically (`1` task x `2` workers = `2` Vast.ai slots).
+   - **Always set a per-task `timeout_seconds` (e.g. `7200` to `10800` = 2 to 3 hours) for overnight queues:**
+     - Lesson learned Dec 16: with `timeout_seconds = 0`, Task 1 finished all unauthenticated testing and entered `report_planning_wait` (waiting for a human to supply verified login credentials for the remaining authenticated goals). Because there was no timeout, Task 1 sat in `report_planning_wait` for 13+ hours and blocked Tasks 2, 3, and 4 from ever starting!
+     - Diminishing returns also hit early: both Medium findings (`#7`, `#8`) were found in the **first 45 minutes**; 15 findings in the first 9.4 hours; only 1 more Low finding (`#16`) in the next 13 hours.
+   - **Alternative for 2 parallel tasks:** Set `workers = 1` and `task_concurrency_limit = 2` (restart `artex`), so one task waiting on credentials cannot block the other lane (`2 x 1 = 2` Vast.ai slots).
+   - **Closing your laptop is safe:** ARTEX and `vast-tunnel` (`tmux`) both run on Hetzner; closing your laptop only closes the UI forward (`connect-ui.sh`).
+5. **Important ARTEX operational gotchas (verified in `BaaRai/ARTEX` Go code):**
    - **`agents.llm_profile_id` is read live from Postgres** (`server/server.go` `effectiveProfileForAgent`), so changing an agent's profile takes effect on the next turn with no restart.
    - **`llm_profiles` settings (`context_window_k`, `reasoning_effort`, `streaming`) are cached in RAM** (`server/server.go` `providerForProfile`). Clicking **Save** in the UI invalidates the cache immediately; direct SQL updates require `docker compose restart artex`.
    - **Recovering from `needs_attention`:** Once `planner` enters `needs_attention` (e.g. after repeated HTTP 400s), it stops retrying on its own. Clicking **Pause -> Resume** (or **Resume planning**) calls `Engine.ResumePlanning(t)`, clears `needs_attention`, and immediately kicks off a fresh planning round.
+   - **Pausing before shutdown with a queue active:** Pausing Task 1 in the UI immediately dequeues Task 2 via `reconcileConcurrency()`, so run `bash scripts/shutdown-hetzner.sh` right after pausing.
 
 ---
 
@@ -87,6 +102,10 @@ Per ARTEX's `docs/local-models.md`, without these settings, local models report 
 - **Apply the verified hybrid DeepSeek + Qwen 4 split (on Hetzner, when no workers are active):**
   ```bash
   bash scripts/set-hybrid-agents.sh
+  ```
+- **Export all findings for `jibser-ops` (`findings.json`, `findings.md`, `MANIFEST.txt`, on Hetzner):**
+  ```bash
+  bash scripts/export-findings.sh "" <TARGET_HOST>
   ```
 - **Check ARTEX & tunnel health (on Hetzner):**
   ```bash

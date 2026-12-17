@@ -13,6 +13,10 @@ if [ -d /opt/artex ]; then
   docker compose down
 fi
 
+echo "==> Stopping any remaining ARTEX worker/egress containers and flushing disk..."
+docker ps -q | xargs -r docker stop
+sync
+
 echo ""
 echo "================================================================"
 echo "CLEAN SHUTDOWN COMPLETE ON HETZNER. NOW FINISH IN YOUR BROWSER:"

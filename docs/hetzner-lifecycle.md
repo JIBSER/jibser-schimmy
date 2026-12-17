@@ -7,11 +7,25 @@ Running ARTEX on a **fresh, disposable Hetzner Cloud server** per session (and d
 ## 1. Hetzner Billing Rules (Critical)
 
 - **Powered-off Hetzner servers STILL bill 100% of the hourly rate** because CPU, RAM, disk, and IP remain reserved.
-- To drop billing to ~€0 between sessions:
-  1. Run `bash scripts/shutdown-hetzner.sh` on Hetzner (stops `vast-tunnel` and flushes PostgreSQL via `docker compose down`).
-  2. **(Optional, to resume later):** Take a **Snapshot** in Hetzner Console (~€0.0143/GB/month compressed, roughly €0.20 to €0.40/month).
-  3. **Delete** the Hetzner server.
-  4. Check **Primary IPs** and **Volumes** in Hetzner Console to ensure no unattached IPv4 (~€0.50/mo) or Volume was left behind.
+- To drop billing to ~€0 between sessions while keeping full resumability:
+  1. **(Optional) Export findings first:** run `bash scripts/export-findings.sh "" <TARGET_HOST>` on Hetzner, then `scp -r root@<HETZNER_IP>:/root/findings-* ~/schimmy-exports/` from your **laptop** (never run `scp` inside `root@schimmy-one`!).
+  2. Run `bash scripts/shutdown-hetzner.sh` on Hetzner (stops `vast-tunnel`, flushes PostgreSQL via `docker compose down`, stops any leftover worker container on `capture-net`, and runs `sync`).
+  3. **Vast.ai -> Instances -> Destroy** (trash icon, NOT Stop) -> \$0/hr. Vast.ai is stateless; nothing is lost.
+  4. **(To resume later in ~3 min):** Take a **Snapshot** in Hetzner Console (~€0.0143/GB/month compressed, roughly €0.20 to €0.40/month) and wait until it shows **Available**. The snapshot preserves `/opt/artex` (Postgres DB, all tasks, findings, LLM profiles, agent bindings, `/opt/artex/keys/secret.key`, Docker images) and `/root/.ssh/id_ed25519` (already registered in Vast.ai).
+  5. **Delete** the Hetzner server.
+  6. Check **Primary IPs** and **Volumes** in Hetzner Console to ensure no unattached IPv4 (~€0.50/mo) or Volume was left behind.
+
+### Resuming From a Snapshot (~3 minutes)
+1. **Hetzner Console:** Create Server -> **Images -> Snapshots** -> pick your snapshot (same SSH-only firewall).
+2. SSH in (`bash scripts/connect-ui.sh <NEW_HETZNER_IP>`) and bring ARTEX back up:
+   ```bash
+   cd /opt/artex && docker compose up -d
+   ```
+3. Rent a fresh EU Vast.ai RTX 3090 (your SSH key is already in both Vast.ai and the snapshot) and run:
+   ```bash
+   bash scripts/start-vast-qwen4.sh <NEW_VAST_HOST> <NEW_VAST_PORT>
+   ```
+4. Open `http://localhost:8787` and resume your tasks right where you left off.
 
 ---
 
@@ -58,14 +72,27 @@ Because Hetzner servers are ephemeral, findings and evidence must leave the serv
    - `docker compose exec -T postgres pg_dump -U artex artex > artex.sql`
    - `/opt/artex/keys/secret.key` (required to decrypt AES-256-GCM sealed columns in Postgres; **never commit to git**, store encrypted only).
 
-### Planned Collector Design (`scripts/collect-results.sh <HETZNER_IP> <ENGAGEMENT_NAME>`)
-Runs from your laptop or secure archive machine before tearing down Hetzner:
-1. Creates a local timestamped directory outside git: `~/schimmy-exports/<ENGAGEMENT_NAME>-<YYYYMMDD-HHMM>/`.
-2. Pulls exported reports and task archives from ARTEX:
-   - Calls ARTEX's export endpoints over the local SSH tunnel (or extracts generated report files + `/opt/artex/data/archives/` via `rsync`/`scp`).
-   - Exports a clean Markdown summary (`findings.md`), machine-readable `findings.json`, and proof traffic bundles (`evidence/`).
-   - Optionally runs `pg_dump` into an encrypted archive (`gpg` or `age`) if full state preservation is requested.
-3. Generates a `MANIFEST.txt` with SHA-256 checksums, target scope, Vast.ai model/quant used, and timestamp.
-4. **Central Collection (next phase):**
-   - Keep raw client/target findings **out of public/shared git repos** (store in a dedicated encrypted private archive or private S3/Hetzner Object Storage bucket with `AES256` SSE).
-   - Optionally feed sanitized/approved findings into JIBSER's issue tracker or ledger (`ledger/`) after human review.
+### Live Workflow: Exporting From Hetzner Into `jibser-ops` (`JB-722`)
+`jibser-ops` now has a live, test-driven vulnerability ledger under `security/bevindingen/` (`JB-722`, documented in `jibser-ops/scripts/KAART-bevindingen.md`):
+1. **Export on Hetzner** (read-only on Postgres):
+   ```bash
+   bash scripts/export-findings.sh "" <TARGET_HOST>
+   ```
+   Produces `/root/findings-<YYYYMMDD-HHMM>/` containing `findings.json` (formatted for `bevinding_import.py`), `findings.md`, and `MANIFEST.txt` (with SHA-256 checksums).
+2. **Copy off Hetzner to a folder OUTSIDE any git repo** (run from your laptop or the JIBSER build box):
+   ```bash
+   mkdir -p ~/schimmy-exports
+   scp -r root@<HETZNER_IP>:/root/findings-<YYYYMMDD-HHMM> ~/schimmy-exports/
+   ```
+3. **Import and deduplicate into `jibser-ops`** (run from a `jibser-ops` worktree, never primary `main`):
+   ```bash
+   python3 scripts/bevinding_import.py ~/schimmy-exports/findings-<YYYYMMDD-HHMM>/findings.json \
+     --bron artex --run artex-<YYYY-MM-DD>-<target>
+   ```
+   - Deduplicates by stable fingerprint (`sha256(host|path|parameter|class)`): repeat runs only append to `gezien_in` and preserve human triage + `jb:` links.
+   - Refuses exports inside any git repo and strips raw PoC traffic/headers/tokens/emails so secrets never enter git (raw evidence stays in `~/schimmy-exports/` referenced via `bewijs_buiten_git`).
+4. **Triage, board items, and regression tests:**
+   - Review `triage` (`bevestigd` / `vals_positief` / `geaccepteerd_risico`) in `security/bevindingen/SEC-*.md`.
+   - Propose/create Bouwbord items with `python3 scripts/bevinding_bord.py <SEC-id>` (links `jb: [JB-xxx]`).
+   - Pin each fix with a `KNOWN_DEFECT` -> passing regression test naming the `SEC-...` ID in its docstring and `Fixes: SEC-...` in the commit trailer.
+   - Check live status anytime: `python3 scripts/bevinding_rapport.py`.

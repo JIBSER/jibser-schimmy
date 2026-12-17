@@ -15,7 +15,9 @@ Reusable split-cloud harness (Hetzner + Vast.ai) for running [BaaRai/ARTEX](http
 ## Cost Cheat Sheet
 
 - **Hetzner CPX42** (8 vCPU, 16 GB RAM, 320 GB NVMe): ~EUR 0.095/hr (CX43 under Cost-Optimized is ~half that).
-- **Vast.ai 1x RTX 3090 (24 GB)** with `UD-IQ4_XS` (hybrid `2 x 64K` + `--reasoning-budget 1536`): ~\$0.25 to \$0.30/hr (**107 tok/s** generation, **6 to 8s/turn**, 67 worker calls in ~9 min).
+- **Vast.ai 1x RTX 3090 (24 GB)** with `UD-IQ4_XS` (hybrid `2 x 64K` + `--reasoning-budget 1536`): ~\$0.25 to \$0.30/hr (**105 to 112 tok/s** generation, **5 to 8s/turn**, 67 worker calls in ~9 min).
+- **OpenRouter DeepSeek V4.1 (`deepseek/deepseek-v4.1-flash`, `reasoning_effort=low`):** ~\$0.04/1M input (~\$0.01/1M cached), ~\$0.45/1M output (**~3s planner turns** vs 57s uncapped).
+- **Verified full-run cost (Dec 15-16, 17.5 hrs, 55.3M input / 2.0M output tokens, 16 reports):** **~EUR 6.50 to 8.50 all-in** (~EUR 0.35 to 0.45/hr steady state).
 - **Vast.ai 1x A100 (40 GB)** with `UD-Q4_K_XL`: ~\$0.55/hr (more VRAM headroom for 64K slots).
 - **Paused between sessions (Snapshot + Destroy):** Vast.ai \$0 + Hetzner snapshot ~EUR 0.0143/GB/mo (~EUR 0.20 to 0.40/mo).
 
@@ -79,14 +81,23 @@ Open `http://localhost:8787`, log in with the setup token printed in Step 2, the
    - **Agent Auto Traffic Binding:** ON
    - **Concurrent workers:** `2` (per task; keep **1 active task** at a time or set **Task concurrency limit = `1`** so 1 task x 2 workers matches the 2 Vast.ai GPU slots).
 
-### 6. Clean Shutdown (stop all billing!)
-On Hetzner:
+### 6. Export Findings & Clean Shutdown (stop all billing!)
+On Hetzner, export all findings before stopping:
+```bash
+bash scripts/export-findings.sh "" <TARGET_HOST>
+```
+Copy the export from your **laptop** (outside any git repo) and import into `jibser-ops` (`JB-722`):
+```bash
+scp -r root@<HETZNER_IP>:/root/findings-* ~/schimmy-exports/
+python3 /home/jibser/jibser-ops/scripts/bevinding_import.py ~/schimmy-exports/<DIR>/findings.json --bron artex --run artex-<YYYY-MM-DD>-<target>
+```
+Then shut down cleanly on Hetzner:
 ```bash
 bash scripts/shutdown-hetzner.sh
 ```
 Then in your browser:
 1. **Vast.ai -> Instances -> Destroy** (trash icon, NOT Stop).
-2. **Hetzner -> Snapshots -> Take Snapshot** (if you want to keep findings/setup), then **Delete** the server (powered-off Hetzner servers still bill!).
+2. **Hetzner -> Snapshots -> Take Snapshot** (if you want to resume later in ~3 min), wait until **Available**, then **Delete** the server (powered-off Hetzner servers still bill!).
 3. Verify no orphaned **Primary IPv4** or **Volumes** remain in Hetzner.
 
 ## Documentation & Plans
